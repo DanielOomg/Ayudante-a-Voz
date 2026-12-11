@@ -1,0 +1,9 @@
+.venv/
+modelos/
+cache_voz/
+jarvis.log
+__pycache__/
+*.pyc
+*.pyo
+AsistenteVoz.exe
+*.ico

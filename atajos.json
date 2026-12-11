@@ -1,0 +1,126 @@
+{
+  "nombre_asistente": "jarvis",
+  "alias_activacion": [],
+  "requerir_palabra_activacion": true,
+  "voz_respuesta": true,
+  "sonido_confirmacion": true,
+  "voz_neural_activa": true,
+  "voz_neural": "es-MX-JorgeNeural",
+  "voz_neural_velocidad": "+5%",
+  "habilitar_saludos": false,
+  "confianza_activacion": 0.25,
+  "cooldown_segundos": 3,
+  "barra_lateral_opera": {
+    "whatsapp": [18, 432],
+    "discord": [18, 464],
+    "instagram": [18, 496]
+  },
+  "contactos_whatsapp": {},
+  "atajos": {
+    "opera": {
+      "comando": "C:\\Users\\danie\\AppData\\Local\\Programs\\Opera GX\\opera.exe",
+      "proceso": "opera.exe",
+      "nombre_voz": "Opera GX",
+      "aliases": ["opera gx", "navegador opera", "navegador opera gx", "opera equis", "operas equis"]
+    },
+    "visual studio code": {
+      "comando": "C:\\Users\\danie\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      "proceso": "Code.exe",
+      "nombre_voz": "Visual Studio Code",
+      "aliases": ["code", "vs code", "visual code"]
+    },
+    "google chrome": {
+      "comando": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "proceso": "chrome.exe",
+      "nombre_voz": "Google Chrome",
+      "aliases": [
+        "chrome", "google", "gogle", "gugle", "gugel", "gugol",
+        "gogle crome", "gugel crom", "crome", "crom", "croma", "navegador google"
+      ]
+    },
+    "steam": {
+      "comando": "J:\\launchers\\Steam\\steam.exe",
+      "proceso": "steam.exe",
+      "nombre_voz": "Steam",
+      "aliases": ["estim", "estin", "es team", "es tin", "este in", "stin", "stim"]
+    },
+    "minecraft": {
+      "comando": "shell:AppsFolder\\Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft",
+      "proceso": "Minecraft.exe",
+      "nombre_voz": "Minecraft Launcher",
+      "aliases": [
+        "minecraft launcher", "maincraft", "maincraf", "main craft",
+        "main crack", "main kraft", "micro", "may craft", "my craft",
+        "man craft", "man craf", "maicra", "maikra", "maicraf",
+        "micra", "micro craft", "minecraft lancher", "minecraft louncher",
+        "lancher de minecraft", "launcher de minecraft", "lanzador de minecraft"
+      ]
+    },
+    "riot client": {
+      "comando": "C:\\Riot Games\\Riot Client\\RiotClientServices.exe",
+      "proceso": "RiotClientServices.exe",
+      "nombre_voz": "Riot Client",
+      "aliases": [
+        "riot", "cliente de riot", "cliente riot", "rio client",
+        "rio cliente", "rayo client", "rayo cliente"
+      ]
+    },
+    "hollow knight": {
+      "comando": "steam://rungameid/367520",
+      "proceso": "hollow_knight.exe",
+      "nombre_voz": "Hollow Knight",
+      "aliases": [
+        "hollow", "columna it", "jolo nait", "holo nait",
+        "joven online", "olor", "holo", "holow"
+      ]
+    },
+    "scritchy scratchy": {
+      "comando": "steam://rungameid/3948120",
+      "proceso": "",
+      "nombre_voz": "Scritchy Scratchy",
+      "aliases": [
+        "escrito scratch", "escrito escrache", "escrito cracks",
+        "escrito y scripts escrache"
+      ]
+    },
+    "among us": {
+      "comando": "steam://rungameid/945360",
+      "proceso": "Among Us.exe",
+      "nombre_voz": "Among Us",
+      "aliases": [
+        "amongas", "amon gas", "a mon gas", "amongo", "amongos", "amigos us"
+      ]
+    },
+    "left 4 dead 2": {
+      "comando": "steam://rungameid/550",
+      "proceso": "left4dead2.exe",
+      "nombre_voz": "Left 4 Dead 2",
+      "aliases": [
+        "left for dead 2", "left for dead dos", "left for dead",
+        "les for des dos", "les for dead dos", "lef for ded dos",
+        "le for de dos", "let for dead dos", "desk for desk dos",
+        "left cuatro dead dos", "l4d2"
+      ]
+    },
+    "calculadora": {
+      "comando": "calc.exe",
+      "proceso": "CalculatorApp.exe",
+      "nombre_voz": "Calculadora"
+    },
+    "bloc de notas": {
+      "comando": "notepad.exe",
+      "proceso": "Notepad.exe",
+      "nombre_voz": "Bloc de notas"
+    },
+    "explorador": {
+      "comando": "explorer.exe shell:MyComputerFolder",
+      "proceso": "explorer.exe",
+      "nombre_voz": "Archivos",
+      "tipo": "carpeta",
+      "aliases": [
+        "explorador de archivos", "archivos", "este equipo",
+        "este dispositivo", "mi pc"
+      ]
+    }
+  }
+}
