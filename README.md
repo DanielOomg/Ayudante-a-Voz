@@ -40,3 +40,11 @@ Edita `atajos.json` desde el menú del ícono en la bandeja (o con el Bloc de no
   }
 }
 ```
+
+## Respaldo inteligente opcional con Qwen (gratis en la nube)
+
+Los comandos locales siguen ejecutándose sin internet en `0 ms`. Opcionalmente puedes activar **Qwen** como respaldo para peticiones en lenguaje natural (sin usar RAM ni GPU local):
+
+1. Obtén una API key gratuita en **Groq** (`https://console.groq.com/keys`, empieza por `gsk_`) o **OpenRouter** (`https://openrouter.ai/keys`, empieza por `sk-or-`).
+2. Pégala dentro de `qwen_key.txt` (en la misma carpeta del proyecto; está excluido en `.gitignore` para no subirse nunca a GitHub).
+3. Jarvis detecta automáticamente el proveedor según el prefijo de la clave (`proveedor: "auto"` en `atajos.json`). Si no hay clave o falla la conexión, continúa funcionando en modo 100% local.

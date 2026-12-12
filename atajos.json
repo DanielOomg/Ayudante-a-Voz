@@ -16,6 +16,16 @@
     "instagram": [18, 0.495]
   },
   "contactos_whatsapp": {},
+  "ia_qwen": {
+    "activa": true,
+    "proveedor": "auto",
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "modelo": "qwen/qwen3.8-27b",
+    "modelos_respaldo": ["qwen/qwen3.6-27b", "qwen/qwen3-32b"],
+    "archivo_api_key": "qwen_key.txt",
+    "timeout_segundos": 4.5,
+    "max_tokens": 180
+  },
   "atajos": {
     "opera": {
       "comando": "C:\\Users\\danie\\AppData\\Local\\Programs\\Opera GX\\opera.exe",

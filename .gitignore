@@ -7,3 +7,6 @@ __pycache__/
 *.pyo
 AsistenteVoz.exe
 *.ico
+qwen_key.txt
+*.key
+.env

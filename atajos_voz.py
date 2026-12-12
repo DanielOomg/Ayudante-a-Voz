@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -962,6 +963,23 @@ def cargar_config():
                     pass
     habilitar_saludos = bool(data.get("habilitar_saludos", False))
     confianza_activacion = float(data.get("confianza_activacion", 0.25))
+    qwen_raw = data.get("ia_qwen", {})
+    if not isinstance(qwen_raw, dict):
+        qwen_raw = {}
+    respaldos_raw = qwen_raw.get("modelos_respaldo", ["qwen/qwen3.6-27b", "qwen/qwen3-32b"])
+    if not isinstance(respaldos_raw, list):
+        respaldos_raw = ["qwen/qwen3.6-27b", "qwen/qwen3-32b"]
+    ia_qwen = {
+        "activa": bool(qwen_raw.get("activa", True)),
+        "proveedor": str(qwen_raw.get("proveedor", "auto")).strip() or "auto",
+        "base_url": str(qwen_raw.get("base_url", "https://api.groq.com/openai/v1/chat/completions")).strip()
+        or "https://api.groq.com/openai/v1/chat/completions",
+        "modelo": str(qwen_raw.get("modelo", "qwen/qwen3.8-27b")).strip() or "qwen/qwen3.8-27b",
+        "modelos_respaldo": [str(m).strip() for m in respaldos_raw if str(m).strip()],
+        "archivo_api_key": str(qwen_raw.get("archivo_api_key", "qwen_key.txt")).strip() or "qwen_key.txt",
+        "timeout_segundos": min(4.5, max(0.5, float(qwen_raw.get("timeout_segundos", 4.5)))),
+        "max_tokens": max(32, min(512, int(qwen_raw.get("max_tokens", 180)))),
+    }
 
     entradas_manuales: list[dict] = []
     for fuente in (data.get("atajos", {}), data.get("apps", {})):
@@ -1012,6 +1030,7 @@ def cargar_config():
         "voz_neural_velocidad": voz_neural_velocidad,
         "contactos_whatsapp": contactos_whatsapp,
         "barra_lateral_opera": barra_lateral_opera,
+        "ia_qwen": ia_qwen,
         "habilitar_saludos": habilitar_saludos,
         "confianza_activacion": confianza_activacion,
         "entradas_manuales": entradas_manuales,
@@ -3016,9 +3035,19 @@ def ejecutar_accion(parsed: dict, cfg: dict) -> str:
         enviar_seleccionar_y_borrar()
         return "Texto borrado"
 
-    if accion == "chat_abrir":
-        resp, _ = _abrir_chat_contacto(parsed["contacto"], parsed["plataforma"], cfg)
+    if accion == "chat_abrir" or accion == "mensajeria_chat":
+        resp, _ = _abrir_chat_contacto(parsed["contacto"], parsed.get("plataforma", "whatsapp"), cfg)
         return resp
+
+    if accion == "mensajeria_abrir":
+        _, resp_plat = _abrir_plataforma_mensajeria(parsed.get("plataforma", "whatsapp"), cfg)
+        return resp_plat or "No pude abrir la plataforma de mensajería"
+
+    if accion == "responder":
+        return str(parsed.get("texto", "")).strip()
+
+    if accion == "ignorar":
+        return ""
 
     if accion == "mensajeria_chat_actual":
         plataforma = parsed.get("plataforma")
@@ -3115,6 +3144,10 @@ def ejecutar_accion(parsed: dict, cfg: dict) -> str:
     objetivo = parsed["objetivo"]
     preferir_carpeta = parsed.get("preferir_carpeta", False)
 
+    if accion == "ventana":
+        ok, msg = buscar_y_enfocar_ventana_o_pestana(objetivo)
+        return msg if ok else f"No encontré ninguna ventana abierta de {objetivo}"
+
     if accion == "abrir":
         if parsed.get("es_solo_ventana"):
             ok, msg = buscar_y_enfocar_ventana_o_pestana(objetivo)
@@ -3183,6 +3216,340 @@ def registrar_diagnostico(oido: str, detalle: str, log_path: Path = LOG_PATH) ->
         pass
 
 
+ACCIONES_PERMITIDAS_QWEN = {
+    "abrir", "cerrar", "ventana", "pestana_cerrar", "pestana_cerrar_nombre",
+    "pestana_nueva", "pestana_reabrir", "buscar_web", "youtube_canal",
+    "youtube_ultimo", "volumen_fijar", "volumen_delta", "volumen_mute",
+    "mensajeria_abrir", "mensajeria_chat", "mensajeria_enviar",
+    "mensajeria_chat_actual", "dictado_escribir", "dictado_enviar",
+    "dictado_borrar", "responder", "ignorar",
+}
+_RE_QWEN_THINK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_RE_QWEN_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_DESTINOS_WEB_NOMBRES = {
+    "opera": "Opera GX",
+    "youtube": "YouTube",
+    "chrome": "Google Chrome",
+    "brave": "Brave",
+    "edge": "Microsoft Edge",
+}
+
+
+def cargar_api_key_qwen(cfg: dict) -> str:
+    """Lee la API key desde JARVIS_QWEN_API_KEY o archivo_api_key sin registrarla nunca en logs."""
+    env_key = os.environ.get("JARVIS_QWEN_API_KEY", "").strip()
+    if env_key and not env_key.startswith("#"):
+        return env_key
+
+    ia_cfg = cfg.get("ia_qwen") or {}
+    archivo = str(ia_cfg.get("archivo_api_key", "qwen_key.txt")).strip() or "qwen_key.txt"
+    ruta = Path(archivo)
+    if not ruta.is_absolute():
+        ruta = BASE_DIR / ruta
+    try:
+        if ruta.exists() and ruta.is_file():
+            for linea in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+                limpia = linea.strip()
+                if limpia and not limpia.startswith("#"):
+                    return limpia
+    except OSError:
+        pass
+    return ""
+
+
+def _resolver_proveedor_qwen(api_key: str, ia_cfg: dict) -> tuple[str, list[str], dict[str, str]]:
+    """Selecciona endpoint, lista de modelos (primario + respaldos) y cabeceras HTTP."""
+    proveedor = str(ia_cfg.get("proveedor", "auto")).strip().lower() or "auto"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "JarvisVoiceAssistant/1.0",
+    }
+
+    if proveedor == "openrouter" or (proveedor == "auto" and api_key.startswith("sk-or-")):
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        modelos = ["qwen/qwen3.8-27b:free", "qwen/qwen3-32b:free", "openrouter/free"]
+        headers["HTTP-Referer"] = "https://github.com/DanielOomg/Ayudante-a-Voz"
+        headers["X-Title"] = "Jarvis Asistente de Voz"
+        return url, modelos, headers
+
+    if proveedor == "groq" or (proveedor == "auto" and api_key.startswith("gsk_")):
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        modelos = ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b", "qwen/qwen3-32b"]
+        return url, modelos, headers
+
+    url = str(ia_cfg.get("base_url", "https://api.groq.com/openai/v1/chat/completions")).strip()
+    m_prim = str(ia_cfg.get("modelo", "qwen/qwen3.8-27b")).strip() or "qwen/qwen3.8-27b"
+    respaldos = ia_cfg.get("modelos_respaldo", ["qwen/qwen3.6-27b", "qwen/qwen3-32b"])
+    modelos = [m_prim]
+    if isinstance(respaldos, list):
+        for m in respaldos:
+            ms = str(m).strip()
+            if ms and ms not in modelos:
+                modelos.append(ms)
+    return url, modelos, headers
+
+
+def _es_texto_seguro_qwen(texto: str, max_len: int = 160) -> bool:
+    if not isinstance(texto, str):
+        return False
+    t = texto.strip()
+    if not t or len(t) > max_len:
+        return False
+    if any(c in t for c in (";", "|", "&", "$", "`", ">", "<", "\n", "\r")):
+        return False
+    t_norm = normalizar(t)
+    if t_norm.startswith(("cmd ", "powershell ", "bash ", "shutdown ", "taskkill ")):
+        return False
+    return True
+
+
+def _validar_accion_qwen(data: object) -> dict | None:
+    """Valida que la respuesta JSON pertenezca a la lista blanca y tenga parámetros seguros."""
+    if not isinstance(data, dict):
+        return None
+    accion = str(data.get("accion", "")).strip()
+    if accion not in ACCIONES_PERMITIDAS_QWEN:
+        return None
+
+    if accion in ("ignorar", "dictado_enviar", "dictado_borrar"):
+        return {"accion": accion}
+
+    if accion == "responder":
+        texto = str(data.get("texto") or data.get("respuesta") or "").strip()
+        if not texto:
+            return None
+        return {"accion": "responder", "texto": texto[:260]}
+
+    if accion in ("abrir", "cerrar", "ventana"):
+        raw_obj = str(data.get("objetivo", "")).strip()
+        if not _es_texto_seguro_qwen(raw_obj, 120):
+            return None
+        toks = normalizar(raw_obj).split()
+        pref_carp = any(tok in ("carpeta", "directorio", "folder") for tok in toks)
+        while toks and toks[0] in PALABRAS_RELLENO_INICIAL:
+            if toks[0] == "de" and len(toks) >= 2 and toks[1] == "ce":
+                break
+            toks.pop(0)
+        objetivo = " ".join(toks).strip()
+        if not objetivo:
+            return None
+        out = {"accion": accion, "objetivo": objetivo, "preferir_carpeta": bool(data.get("preferir_carpeta", pref_carp))}
+        if accion == "abrir":
+            out["forzar_nueva"] = bool(data.get("forzar_nueva", False))
+            out["es_navegacion"] = False
+            out["es_solo_ventana"] = False
+        return out
+
+    if accion in ("pestana_cerrar", "pestana_nueva", "pestana_reabrir"):
+        nav_raw = data.get("navegador")
+        nav = _detectar_navegador_en_texto(normalizar(str(nav_raw))) if nav_raw else None
+        out = {"accion": accion, "navegador": nav}
+        if accion == "pestana_cerrar":
+            try:
+                cant = int(data.get("cantidad", 1))
+            except (TypeError, ValueError):
+                cant = 1
+            out["cantidad"] = max(1, min(10, cant))
+        return out
+
+    if accion == "pestana_cerrar_nombre":
+        raw_obj = str(data.get("objetivo", "")).strip()
+        if not _es_texto_seguro_qwen(raw_obj, 120):
+            return None
+        nav_raw = data.get("navegador")
+        nav = _detectar_navegador_en_texto(normalizar(str(nav_raw))) if nav_raw else None
+        return {"accion": "pestana_cerrar_nombre", "objetivo": raw_obj, "navegador": nav}
+
+    if accion == "buscar_web":
+        consulta = str(data.get("consulta", "")).strip()
+        if not _es_texto_seguro_qwen(consulta, 200):
+            return None
+        dest_raw = normalizar(str(data.get("destino", "opera")))
+        dest = _detectar_navegador_en_texto(dest_raw) or ("youtube" if "youtube" in dest_raw else "opera")
+        return {
+            "accion": "buscar_web",
+            "consulta": consulta,
+            "destino": dest,
+            "nombre_destino": _DESTINOS_WEB_NOMBRES.get(dest, "Opera GX"),
+        }
+
+    if accion == "youtube_canal":
+        canal = str(data.get("canal") or data.get("objetivo") or "").strip()
+        if not _es_texto_seguro_qwen(canal, 120):
+            return None
+        return {"accion": "youtube_canal", "canal": canal}
+
+    if accion == "youtube_ultimo":
+        tema = str(data.get("tema") or data.get("consulta") or data.get("objetivo") or "").strip()
+        if not _es_texto_seguro_qwen(tema, 160):
+            return None
+        return {"accion": "youtube_ultimo", "tema": tema}
+
+    if accion == "volumen_fijar":
+        try:
+            nivel = int(data.get("nivel"))
+        except (TypeError, ValueError):
+            return None
+        return {"accion": "volumen_fijar", "nivel": max(0, min(100, nivel))}
+
+    if accion == "volumen_delta":
+        try:
+            delta = int(data.get("delta"))
+        except (TypeError, ValueError):
+            return None
+        return {"accion": "volumen_delta", "delta": max(-100, min(100, delta))}
+
+    if accion == "volumen_mute":
+        return {"accion": "volumen_mute", "estado": bool(data.get("estado", True))}
+
+    if accion == "mensajeria_abrir":
+        plat = _normalizar_plataforma(str(data.get("plataforma", "whatsapp")))
+        if plat not in ("whatsapp", "discord", "instagram"):
+            return None
+        return {"accion": "mensajeria_abrir", "plataforma": plat}
+
+    if accion == "mensajeria_chat":
+        contacto = str(data.get("contacto", "")).strip()
+        if not _es_texto_seguro_qwen(contacto, 100):
+            return None
+        plat = _normalizar_plataforma(str(data.get("plataforma", "whatsapp"))) or "whatsapp"
+        return {"accion": "mensajeria_chat", "contacto": contacto, "plataforma": plat}
+
+    if accion == "mensajeria_enviar":
+        contacto = str(data.get("contacto", "")).strip()
+        mensaje = str(data.get("mensaje", "")).strip()
+        if not _es_texto_seguro_qwen(contacto, 100) or not _es_texto_seguro_qwen(mensaje, 240):
+            return None
+        plat = _normalizar_plataforma(str(data.get("plataforma", "whatsapp"))) or "whatsapp"
+        return {
+            "accion": "mensajeria_enviar",
+            "contacto": contacto,
+            "plataforma": plat,
+            "mensaje": mensaje,
+            "enviar": bool(data.get("enviar", True)),
+        }
+
+    if accion == "mensajeria_chat_actual":
+        mensaje = str(data.get("mensaje", "")).strip()
+        if not _es_texto_seguro_qwen(mensaje, 240):
+            return None
+        plat_raw = data.get("plataforma")
+        plat = _normalizar_plataforma(str(plat_raw)) if plat_raw else None
+        return {
+            "accion": "mensajeria_chat_actual",
+            "plataforma": plat,
+            "mensaje": mensaje,
+            "enviar": bool(data.get("enviar", True)),
+        }
+
+    if accion == "dictado_escribir":
+        texto = str(data.get("texto", "")).strip()
+        if not _es_texto_seguro_qwen(texto, 300):
+            return None
+        return {"accion": "dictado_escribir", "texto": texto}
+
+    return None
+
+
+def _limpiar_respuesta_qwen(contenido: str) -> dict | None:
+    """Elimina etiquetas <think>...</think> y bloques markdown antes de parsear y validar JSON."""
+    if not contenido:
+        return None
+    limpio = _RE_QWEN_THINK.sub("", str(contenido)).strip()
+    m_fence = _RE_QWEN_FENCE.search(limpio)
+    if m_fence:
+        limpio = m_fence.group(1).strip()
+    ini = limpio.find("{")
+    fin = limpio.rfind("}")
+    if ini < 0 or fin < ini:
+        return None
+    try:
+        parsed = json.loads(limpio[ini : fin + 1])
+    except json.JSONDecodeError:
+        return None
+    return _validar_accion_qwen(parsed)
+
+
+def _resumen_indice_qwen(cfg: dict, limite: int = 50) -> str:
+    nombres: list[str] = []
+    vistos: set[str] = set()
+    ordenadas = sorted(cfg.get("indice", []), key=lambda e: (-int(e.get("prioridad", 60)), e.get("nombre", "")))
+    for ent in ordenadas:
+        nom = str(ent.get("nombre", "")).strip()
+        clave = nom.lower()
+        if nom and clave not in vistos:
+            vistos.add(clave)
+            nombres.append(nom)
+            if len(nombres) >= limite:
+                break
+    return ", ".join(nombres)
+
+
+def interpretar_con_qwen(frase_post_jarvis: str, cfg: dict) -> dict | None:
+    """Respaldo inteligente en la nube con Qwen (solo si el parser local no pudo resolver)."""
+    ia_cfg = cfg.get("ia_qwen") or {}
+    if not ia_cfg.get("activa", True):
+        return None
+    frase = " ".join(str(frase_post_jarvis).split()).strip()
+    if not frase:
+        return None
+    api_key = cargar_api_key_qwen(cfg)
+    if not api_key:
+        return None
+
+    timeout = min(4.5, max(0.5, float(ia_cfg.get("timeout_segundos", 4.5))))
+    max_tokens = max(32, min(512, int(ia_cfg.get("max_tokens", 180))))
+    url, modelos, headers = _resolver_proveedor_qwen(api_key, ia_cfg)
+    apps_disponibles = _resumen_indice_qwen(cfg, limite=50)
+
+    sys_prompt = (
+        "Eres el intérprete de comandos de Jarvis en Windows. Responde SOLO con un JSON válido (sin markdown ni <think>). "
+        "Acciones permitidas: abrir(objetivo), cerrar(objetivo), ventana(objetivo), "
+        "pestana_cerrar(cantidad,navegador), pestana_cerrar_nombre(objetivo,navegador), pestana_nueva(navegador), pestana_reabrir(navegador), "
+        "buscar_web(consulta,destino[opera|youtube|chrome|brave|edge]), youtube_canal(canal), youtube_ultimo(tema), "
+        "volumen_fijar(nivel), volumen_delta(delta), volumen_mute(estado), "
+        "mensajeria_abrir(plataforma), mensajeria_chat(contacto,plataforma), mensajeria_enviar(contacto,plataforma,mensaje,enviar), "
+        "mensajeria_chat_actual(plataforma,mensaje,enviar), dictado_escribir(texto), dictado_enviar, dictado_borrar, "
+        "responder(texto corto en español <= 2 frases), ignorar. "
+        f"Apps/carpetas clave: {apps_disponibles}."
+    )
+
+    deadline = time.monotonic() + timeout
+    for modelo in modelos:
+        restante = deadline - time.monotonic()
+        if restante <= 0.25:
+            break
+        payload = json.dumps(
+            {
+                "model": modelo,
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": frase},
+                ],
+                "temperature": 0.1,
+                "max_tokens": max_tokens,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=min(timeout, restante)) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+            data_resp = json.loads(raw)
+            contenido = ((data_resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            validado = _limpiar_respuesta_qwen(contenido)
+            if validado is not None:
+                return validado
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404, 429):
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
 def procesar_resultado_vosk(
     resultado: dict,
     cfg: dict,
@@ -3205,9 +3572,15 @@ def procesar_resultado_vosk(
 
     frase_cruda = _extraer_texto_crudo_tras_activacion(oido, frase_post)
     parsed = parsear_comando_jarvis(frase_post, frase_cruda=frase_cruda)
+    vino_de_qwen = False
     if not parsed:
-        registrar_diagnostico(oido, f"ignorado (sin verbo de comando: {frase_post})", log_path)
-        return None, None, frase_post
+        parsed_ia = interpretar_con_qwen(frase_cruda or frase_post, cfg)
+        if not parsed_ia or parsed_ia.get("accion") == "ignorar":
+            detalle = "ignorado (qwen)" if parsed_ia else f"ignorado (sin verbo de comando: {frase_post})"
+            registrar_diagnostico(oido, detalle, log_path)
+            return None, None, frase_post
+        parsed = parsed_ia
+        vino_de_qwen = True
 
     if ultimas_ejecuciones is not None and ahora is not None:
         clave_cd = f"{parsed['accion']}:{parsed.get('objetivo', '')}:{parsed.get('nivel', parsed.get('delta', parsed.get('estado', '')))}"
@@ -3217,6 +3590,14 @@ def procesar_resultado_vosk(
         ultimas_ejecuciones[clave_cd] = ahora
 
     respuesta = ejecutor(parsed, cfg)
+    if not vino_de_qwen and isinstance(respuesta, str) and respuesta.startswith("No encontré "):
+        parsed_ia = interpretar_con_qwen(frase_cruda or frase_post, cfg)
+        if parsed_ia and parsed_ia.get("accion") != "ignorar":
+            resp_ia = ejecutor(parsed_ia, cfg)
+            if resp_ia:
+                parsed = parsed_ia
+                respuesta = resp_ia
+
     registrar_diagnostico(oido, respuesta or "sin respuesta", log_path)
     return respuesta, parsed, frase_post
 
