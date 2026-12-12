@@ -5,6 +5,7 @@ import csv
 import ctypes
 from ctypes import wintypes
 import difflib
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -42,7 +44,7 @@ MCI_ALIAS_VOZ = "jarvis_voz"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-VERBOS_NAVEGACION = {"anda", "andate", "ve", "vete", "ir", "cambia", "pasa", "llevame", "muestra"}
+VERBOS_NAVEGACION = {"anda", "andate", "ve", "vete", "ir", "cambia", "pasa", "llevame", "muestra", "entra", "entrar"}
 VERBOS_ABRIR = {
     "abre", "abreme", "abrir", "habre", "habreme", "abres", "abrela", "abrelo",
     "inicia", "ejecuta", "pon", "lanza", "reabre", "reabrir", "vuelve",
@@ -64,9 +66,9 @@ VERBOS_VOLUMEN = {
     "desmutea", "ajusta", "cambia", "deja", "fija", "coloca",
 }
 VERBOS_MENSAJERIA = {
-    "escribe", "escribir", "escribeme", "dicta", "dictar", "manda", "mandar",
-    "mandale", "envia", "enviar", "enviale", "presiona", "pulsa",
-    "borra", "borrar", "dile",
+    "escribe", "escribir", "escribeme", "escribele", "dicta", "dictar",
+    "manda", "mandar", "mandale", "envia", "enviar", "enviale",
+    "presiona", "pulsa", "borra", "borrar", "dile", "di",
 }
 VERBOS_COMANDO = (
     VERBOS_ABRIR | VERBOS_BUSCAR | VERBOS_ENERGIA | VERBOS_CERRAR | VERBOS_VOLUMEN | VERBOS_MENSAJERIA
@@ -85,6 +87,7 @@ PALABRAS_RELLENO_INICIAL = {
     "aplicacion", "programa", "app", "juego", "carpeta", "directorio", "folder",
     "ventana", "pestana", "archivo",
 }
+RELLENO_PRE_VERBO = {"en", "el", "la", "a", "por", "favor", "oye"}
 FRASES_NUEVA_VENTANA = ("otra ventana", "nueva ventana", "de nuevo", "otra", "otro")
 
 LETRAS_DISCO_ES = {
@@ -123,6 +126,19 @@ EQUIVALENCIAS_FONETICAS = {
     "crom": "google chrome",
     "crome": "google chrome",
     "croma": "google chrome",
+    "cromo": "google chrome",
+    "gold crown": "google chrome",
+    "gould": "google chrome",
+    "would": "google chrome",
+    "gula": "google chrome",
+    "brave": "brave",
+    "breiv": "brave",
+    "github": "github",
+    "git hub": "github",
+    "hija": "github",
+    "gija": "github",
+    "guija": "github",
+    "yija": "github",
     "opera equis": "opera gx",
     "operas equis": "opera gx",
     "opera x": "opera gx",
@@ -227,6 +243,9 @@ EQUIVALENCIAS_FONETICAS = {
     "amongas": "among us",
     "amon gas": "among us",
     "a mon gas": "among us",
+    "a mangas": "among us",
+    "a manga": "among us",
+    "mangas": "among us",
     "mon gas": "among us",
     "amongo": "among us",
     "amongos": "among us",
@@ -294,6 +313,11 @@ PROCESOS_CONOCIDOS = {
     "opera gx": "opera.exe",
     "navegador opera gx": "opera.exe",
     "opera": "opera.exe",
+    "brave": "brave.exe",
+    "navegador brave": "brave.exe",
+    "breiv": "brave.exe",
+    "microsoft edge": "msedge.exe",
+    "edge": "msedge.exe",
     "visual studio code": "Code.exe",
     "code": "Code.exe",
     "steam": "steam.exe",
@@ -343,6 +367,13 @@ DECENAS_ES = {
 }
 
 
+_RE_NO_WORD = re.compile(r"[\W_]+")
+_RE_REP_CHAR = re.compile(r"(.)\1+")
+_RE_DIGITS_ES = re.compile(r"\b(\d{1,3})\b")
+_RE_SEP_TITULO = re.compile(r"\s[-|]\s")
+_RE_NO_DIGITS = re.compile(r"[^\d+]")
+
+
 def configurar_salida_utf8():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -358,10 +389,11 @@ def normalizar(texto: str) -> str:
         c for c in unicodedata.normalize("NFD", texto)
         if unicodedata.category(c) != "Mn"
     )
-    texto = re.sub(r"[\W_]+", " ", texto)
+    texto = _RE_NO_WORD.sub(" ", texto)
     return " ".join(texto.split())
 
 
+@lru_cache(maxsize=4096)
 def normalizar_fonetica(texto: str) -> str:
     t = normalizar(texto)
     reemplazos = (
@@ -371,7 +403,7 @@ def normalizar_fonetica(texto: str) -> str:
     )
     for origen, destino in reemplazos:
         t = t.replace(origen, destino)
-    t = re.sub(r"(.)\1+", r"\1", t)
+    t = _RE_REP_CHAR.sub(r"\1", t)
     return t.strip()
 
 
@@ -410,7 +442,7 @@ def parsear_numero_espanol(texto: str) -> int | None:
     if any(k in t for k in ("a la mitad", "mitad", "medio")):
         return 50
 
-    m = re.search(r"\b(\d{1,3})\b", t)
+    m = _RE_DIGITS_ES.search(t)
     if m:
         return max(0, min(100, int(m.group(1))))
 
@@ -1055,7 +1087,7 @@ def enfocar_ventana(hwnd: int) -> bool:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
 
 
-def buscar_ventana_abierta(entrada: dict | None, objetivo: str) -> dict | None:
+def buscar_ventana_abierta(entrada: dict | None, objetivo: str, excluir_navegadores: bool = False) -> dict | None:
     ventanas = listar_ventanas_visibles()
     proc_obj = (entrada.get("proceso", "") if entrada else "").lower()
     tipo = entrada.get("tipo", "app") if entrada else "app"
@@ -1078,6 +1110,8 @@ def buscar_ventana_abierta(entrada: dict | None, objetivo: str) -> dict | None:
 
     for v in ventanas:
         if v["clase"] in ("Progman", "Shell_TrayWnd"):
+            continue
+        if excluir_navegadores and v["proceso"].lower() in NAVEGADORES_VENTANA:
             continue
         tit_norm = normalizar(v["titulo"])
         if any(a in tit_norm for a in aliases if len(a) >= 3):
@@ -1177,10 +1211,6 @@ def cerrar_proceso_detallado(nombre_proceso: str) -> str:
     return "no_abierto"
 
 
-def cerrar_proceso_seguro(nombre_proceso: str) -> bool:
-    return cerrar_proceso_detallado(nombre_proceso) == "cerrado"
-
-
 def _programar_tarea(retraso_seg: float, fn) -> None:
     timer = threading.Timer(retraso_seg, fn)
     timer.daemon = True
@@ -1206,12 +1236,34 @@ def _suspender_equipo() -> None:
 def abrir_url_en_navegador(url: str, destino: str) -> None:
     """Abre una URL en el navegador solicitado o por defecto si no existe el binario."""
     rutas_nav = {
-        "opera": r"C:\Users\danie\AppData\Local\Programs\Opera GX\opera.exe",
-        "youtube": r"C:\Users\danie\AppData\Local\Programs\Opera GX\opera.exe",
-        "chrome": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        "opera": [
+            r"C:\Users\danie\AppData\Local\Programs\Opera GX\opera.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
+        ],
+        "youtube": [
+            r"C:\Users\danie\AppData\Local\Programs\Opera GX\opera.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
+        ],
+        "chrome": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+        "brave": [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ],
+        "edge": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
     }
-    exe = rutas_nav.get(destino, rutas_nav["opera"])
-    if exe and os.path.exists(exe):
+    candidatos = rutas_nav.get(destino, rutas_nav["opera"])
+    exe = next((ruta for ruta in candidatos if ruta and os.path.exists(ruta)), "")
+    if not exe:
+        which_map = {"opera": "opera", "youtube": "opera", "chrome": "chrome", "brave": "brave", "edge": "msedge"}
+        exe = shutil.which(which_map.get(destino, "opera")) or ""
+    if exe:
         subprocess.Popen([exe, url], creationflags=CREATE_NO_WINDOW)
         return
     try:
@@ -1545,9 +1597,11 @@ def abrir_objetivo(comando: str):
         )
 
 
-def _enfocar_pestana_navegador_uia(objetivo_norm: str) -> bool:
+def _enfocar_pestana_navegador_uia(objetivo_norm: str, navegador: str | None = None) -> bool:
     """Intenta seleccionar una pestaña abierta en navegadores vía UI Automation (timeout corto)."""
     safe = objetivo_norm.replace("'", "''")
+    nav_proc_map = {"opera": "opera", "chrome": "chrome", "brave": "brave", "edge": "msedge", "firefox": "firefox"}
+    proc_regex = f"^{nav_proc_map[navegador]}$" if navegador in nav_proc_map else "^(opera|chrome|msedge|brave|firefox)$"
     script = (
         "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;"
         "$root=[System.Windows.Automation.AutomationElement]::RootElement;"
@@ -1556,13 +1610,15 @@ def _enfocar_pestana_navegador_uia(objetivo_norm: str) -> bool:
         "$wins=$root.FindAll([System.Windows.Automation.TreeScope]::Children,$condWin);"
         "foreach($w in $wins){"
         "$pName=(Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName;"
-        "if($pName -notmatch '^(opera|chrome|msedge|brave|firefox)$'){continue};"
+        f"if($pName -notmatch '{proc_regex}'){{continue}};"
         "$tabs=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condTab);"
         "foreach($t in $tabs){"
         "$n=($t.Current.Name.Normalize('FormD') -replace '\\p{Mn}','');"
-        "if($n -imatch '" + safe + "'){"
-        "try{$t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()}catch{};"
-        "Write-Output ([int]$w.Current.NativeWindowHandle); exit 0"
+        f"if($n.IndexOf('{safe}',[System.StringComparison]::OrdinalIgnoreCase) -ge 0){{"
+        "try{$t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()}catch{"
+        "try{$t.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()}catch{}"
+        "};"
+        "Write-Output ([int64]$w.Current.NativeWindowHandle); exit 0"
         "}}}"
     )
     try:
@@ -1572,12 +1628,34 @@ def _enfocar_pestana_navegador_uia(objetivo_norm: str) -> bool:
             timeout=2.5, creationflags=CREATE_NO_WINDOW,
         )
         out = (proc.stdout or "").strip()
-        if proc.returncode == 0 and out.isdigit():
+        if proc.returncode == 0 and out.lstrip("-").isdigit():
             enfocar_ventana(int(out))
             return True
     except Exception:
         pass
     return False
+
+
+def cerrar_pestana_por_nombre(objetivo: str, navegador: str | None = None) -> str:
+    """Busca una pestaña abierta por título, la enfoca, espera 0.15s y envía Ctrl+W."""
+    obj_norm = normalizar(objetivo)
+    obj_busqueda = EQUIVALENCIAS_FONETICAS.get(obj_norm, obj_norm)
+    if not obj_busqueda:
+        return f"Lo siento, no puedo cerrar {objetivo} porque no está abierto"
+
+    if navegador is None:
+        encontrado = _enfocar_pestana_navegador_uia(obj_busqueda)
+    else:
+        try:
+            encontrado = _enfocar_pestana_navegador_uia(obj_busqueda, navegador=navegador)
+        except TypeError:
+            encontrado = _enfocar_pestana_navegador_uia(obj_busqueda)
+
+    if encontrado:
+        time.sleep(0.15)
+        enviar_cerrar_pestana()
+        return f"Cerrando la pestaña de {objetivo}"
+    return f"Lo siento, no puedo cerrar {objetivo} porque no está abierto"
 
 
 def buscar_y_enfocar_ventana_o_pestana(objetivo: str) -> tuple[bool, str]:
@@ -1601,7 +1679,7 @@ def buscar_y_enfocar_ventana_o_pestana(objetivo: str) -> tuple[bool, str]:
 
         tit_norm = normalizar(v["titulo"])
         stem_norm = normalizar(Path(v["proceso"]).stem) if v["proceso"] else ""
-        segmentos = [normalizar(s) for s in re.split(r"\s[-|]\s", v["titulo"]) if s.strip()]
+        segmentos = [normalizar(s) for s in _RE_SEP_TITULO.split(v["titulo"]) if s.strip()]
 
         score = 0.0
         if obj_norm == tit_norm or obj_norm == stem_norm or obj_norm in segmentos:
@@ -1874,6 +1952,8 @@ def buscar_en_indice(objetivo: str, indice: list[dict], preferir_carpeta: bool =
                 puntaje = 0.97
             elif obj_tokens and len(obj_norm) >= 4 and obj_tokens.issubset(alias_tokens):
                 puntaje = 0.90 + 0.06 * (len(obj_tokens) / max(1, len(alias_tokens)))
+            elif len(obj_norm) <= 3 or len(alias) <= 3:
+                puntaje = 0.0
             else:
                 r_texto = difflib.SequenceMatcher(None, obj_norm, alias).ratio()
                 r_fon = difflib.SequenceMatcher(None, obj_fon, alias_fon).ratio()
@@ -1942,13 +2022,35 @@ def extraer_desde_activacion(resultado: dict, activaciones: list[str], min_conf_
             siguiente_idx = i + consumidos
             if siguiente_idx < len(palabras_texto):
                 siguiente_tok = palabras_texto[siguiente_idx]
-                resto = " ".join(palabras_texto[siguiente_idx:]).strip()
-                if siguiente_tok in VERBOS_COMANDO:
-                    mejor_con_verbo = (resto, siguiente_idx)
-                elif es_exacto and resto:
+                idx_cmd = siguiente_idx
+                if siguiente_tok not in VERBOS_COMANDO:
+                    for offset in (1, 2):
+                        cand_idx = siguiente_idx + offset
+                        if cand_idx < len(palabras_texto) and all(
+                            palabras_texto[k] in RELLENO_PRE_VERBO for k in range(siguiente_idx, cand_idx)
+                        ):
+                            tok_cand = palabras_texto[cand_idx]
+                            if tok_cand in VERBOS_COMANDO or (
+                                cand_idx + 1 < len(palabras_texto)
+                                and tok_cand in ("abre", "cierra")
+                                and palabras_texto[cand_idx + 1] == "me"
+                            ):
+                                idx_cmd = cand_idx
+                                break
+
+                tok_cmd = palabras_texto[idx_cmd]
+                resto = " ".join(palabras_texto[idx_cmd:]).strip()
+                if tok_cmd in VERBOS_COMANDO or (
+                    idx_cmd + 1 < len(palabras_texto)
+                    and tok_cmd in ("abre", "cierra")
+                    and palabras_texto[idx_cmd + 1] == "me"
+                ):
+                    mejor_con_verbo = (resto, idx_cmd)
+                elif es_exacto:
+                    resto_exacto = " ".join(palabras_texto[siguiente_idx:]).strip()
                     conf = _conf_en(i)
-                    if conf is None or conf >= min_conf_act:
-                        mejor_exacto = (resto, siguiente_idx)
+                    if resto_exacto and (conf is None or conf >= min_conf_act):
+                        mejor_exacto = (resto_exacto, siguiente_idx)
             i += consumidos
         else:
             i += 1
@@ -1971,9 +2073,13 @@ def _parsear_busqueda_web(resto: str) -> dict | None:
 
     patrones_destino = [
         ("youtube", "YouTube", ("en youtube", "en you tube")),
+        ("brave", "Brave", ("en navegador brave", "en brave", "en breiv")),
+        ("edge", "Microsoft Edge", ("en microsoft edge", "en edge")),
         ("chrome", "Google Chrome", (
-            "en google chrome", "en chrome", "en crome",
-            "en gogle crome", "en gugel crom", "en google",
+            "en google chrome", "en gold crown", "en gogle crome",
+            "en gugel crom", "en chrome", "en crome", "en cromo",
+            "en google", "en gould", "en would", "en gula",
+            "en crom", "en croma",
         )),
         ("opera", "Opera GX", (
             "en opera gx", "en operas equis", "en opera equis",
@@ -2010,6 +2116,47 @@ def _parsear_busqueda_web(resto: str) -> dict | None:
     }
 
 
+_PLAT_PATRON = r"(?:whatsapp|wsp|wasap|guasap|whats\s+app|whats|guasa|wasa|discord|dc|discor|de\s+ce|instagram|ig|insta|i\s+ge)"
+_RE_PLAT_EN_OPERA = re.compile(
+    rf"^({_PLAT_PATRON})\s+(?:(?:dentro\s+de|en)\s+(?:(?:el|la)\s+)?(?:navegador\s+)?|(?:de|en)\s+(?:la\s+)?)?(?:barra\s+lateral(?:\s+de\s+opera(?:\s+(?:gx|equis|x))?)?|opera(?:\s+(?:gx|equis|x))?)$"
+)
+_RE_CHAT_ABRIR = re.compile(r"^(?:el\s+)?chat\s+(?:de|con)\s+(.+)$")
+_RE_EN_PLAT_FINAL = re.compile(rf"^(.+?)\s+(?:en|por)\s+({_PLAT_PATRON})(?:\s+(?:dentro\s+de|en|de)\s+opera(?:\s+(?:gx|equis|x))?)?$")
+_RE_SUFIJO_ENVIAR = re.compile(r"\s+y\s+(?:mandalo|envialo|mandar|enviar)$")
+_RE_EN_EL_CHAT = re.compile(r"^(.+?)\s+en\s+(?:el\s+)?chat\s+(?:de|con)\s+(.+)$")
+_RE_MSG_A_INICIO = re.compile(r"^(?:(?:un|el)\s+mensaje\s+)?a\s+(.+)$")
+_RE_QUE_DIGA = re.compile(r"^(.+?)\s+(?:que\s+diga|diciendo|que\s+dice)\s+(.+)$")
+_RE_PLAT_EN_MEDIO = re.compile(rf"^(.+?)\s+(?:en|por)\s+({_PLAT_PATRON})\s+(.+)$")
+
+_NAV_PATRONES = (
+    ("opera", re.compile(r"\b(?:opera|operas)\b")),
+    ("brave", re.compile(r"\b(?:brave|breiv)\b")),
+    ("edge", re.compile(r"\bedge\b")),
+    ("chrome", re.compile(r"\b(?:google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gould|would|gula)\b")),
+)
+_RE_SOLO_NAV = re.compile(
+    r"^(?:(?:el|la)\s+)?(?:navegador\s+)?(?:opera(?:\s+(?:gx|equis|x))?|operas(?:\s+(?:gx|equis|x))?"
+    r"|google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gould|would|gula"
+    r"|brave|breiv|microsoft\s+edge|edge)$"
+)
+_RE_CERRAR_EN_NAV = re.compile(r"^(.+?)\s+(?:dentro\s+de|en)\s+(.+)$")
+_RE_PESTANA_DE = re.compile(r"\bpestanas?\s+de\s+(.+)$")
+_RE_PESTANA_DE_SITIO = re.compile(
+    r"\bpestanas?\s+de\s+(?!opera|chrome|crome|cromo|google|gould|would|gula|gold|brave|breiv|edge)\w+"
+)
+
+_VERBOS_MENSAJERIA_ENVIO = {
+    "escribe", "escribir", "escribeme", "escribele",
+    "dicta", "dictar", "manda", "mandar", "mandale",
+    "envia", "enviar", "enviale", "dile", "di",
+}
+_NO_CONTACTOS_A = {
+    "comer", "dormir", "salir", "ver", "hacer", "jugar", "trabajar",
+    "estudiar", "comprar", "casa", "tiempo", "llegar", "volver",
+    "ir", "estar", "ser", "tener",
+}
+
+
 def _limpiar_objetivo(frase: str, permitir_prep_a: bool = False) -> tuple[str, bool, bool, bool]:
     texto = normalizar(frase)
     es_solo_ventana = any(
@@ -2038,7 +2185,11 @@ def _limpiar_objetivo(frase: str, permitir_prep_a: bool = False) -> tuple[str, b
         tokens.pop()
 
     limpio = " ".join(tokens)
-    limpio = EQUIVALENCIAS_FONETICAS.get(limpio, limpio)
+    m_plat_op = _RE_PLAT_EN_OPERA.match(limpio)
+    if m_plat_op:
+        limpio = _normalizar_plataforma(m_plat_op.group(1))
+    else:
+        limpio = EQUIVALENCIAS_FONETICAS.get(limpio, limpio)
     return limpio, forzar_nueva, preferir_carpeta, es_solo_ventana
 
 
@@ -2071,27 +2222,27 @@ def _normalizar_plataforma(texto: str) -> str:
     return p
 
 
-def _nombre_plataforma(plataforma: str) -> str:
-    return {"whatsapp": "WhatsApp", "discord": "Discord", "instagram": "Instagram"}.get(plataforma, plataforma.title())
-
-
-_PLAT_PATRON = r"(?:whatsapp|wsp|wasap|guasap|whats\s+app|whats|guasa|wasa|discord|dc|discor|de\s+ce|instagram|ig|insta|i\s+ge)"
-
-
-def _extraer_prefijo_crudo(texto_crudo: str, mensaje_norm: str, saltar_inicio: int = 1) -> str:
-    n_toks = len(mensaje_norm.split())
+def _extraer_segmento_crudo(texto_crudo: str, segmento_norm: str, preferir_final: bool = False) -> str:
+    """Recupera el tramo original con tildes/ñ que normaliza al segmento indicado."""
+    objetivo_toks = normalizar(segmento_norm).split()
     raw_toks = texto_crudo.strip().split()
-    if n_toks <= 0 or len(raw_toks) < saltar_inicio + n_toks:
-        return mensaje_norm
-    return " ".join(raw_toks[saltar_inicio : saltar_inicio + n_toks])
-
-
-def _extraer_sufijo_crudo(texto_crudo: str, mensaje_norm: str) -> str:
-    n_toks = len(mensaje_norm.split())
-    raw_toks = texto_crudo.strip().split()
-    if n_toks <= 0 or len(raw_toks) < n_toks:
-        return mensaje_norm
-    return " ".join(raw_toks[-n_toks:])
+    if not objetivo_toks or not raw_toks:
+        return segmento_norm
+    mapa: list[tuple[str, int]] = []
+    for idx, word in enumerate(raw_toks):
+        for sub in normalizar(word).split():
+            mapa.append((sub, idx))
+    n = len(objetivo_toks)
+    coincidencias = [
+        i for i in range(len(mapa) - n + 1)
+        if all(mapa[i + j][0] == objetivo_toks[j] for j in range(n))
+    ]
+    if not coincidencias:
+        return segmento_norm
+    pos = coincidencias[-1] if preferir_final else coincidencias[0]
+    ini_raw = mapa[pos][1]
+    fin_raw = mapa[pos + n - 1][1]
+    return " ".join(raw_toks[ini_raw : fin_raw + 1]).strip() or segmento_norm
 
 
 def _parsear_mensajeria(verbo: str, resto: str, frase_cruda: str | None = None) -> dict | None:
@@ -2103,166 +2254,182 @@ def _parsear_mensajeria(verbo: str, resto: str, frase_cruda: str | None = None) 
         return {"accion": "dictado_enviar"}
 
     if verbo in VERBOS_ABRIR and resto:
-        m_chat = re.match(r"^(?:el\s+)?chat\s+(?:de|con)\s+(.+)$", resto)
+        m_chat = _RE_CHAT_ABRIR.match(resto)
         if m_chat:
-            cuerpo = m_chat.group(1).strip()
-            plataforma = "whatsapp"
-            m_plat = re.match(rf"^(.+?)\s+en\s+({_PLAT_PATRON})$", cuerpo)
+            cuerpo_chat = m_chat.group(1).strip()
+            plat_chat = "whatsapp"
+            m_plat = _RE_EN_PLAT_FINAL.match(cuerpo_chat)
             if m_plat:
-                cuerpo = m_plat.group(1).strip()
-                plataforma = _normalizar_plataforma(m_plat.group(2))
-            if cuerpo:
-                return {"accion": "chat_abrir", "contacto": cuerpo, "plataforma": plataforma}
+                cuerpo_chat = m_plat.group(1).strip()
+                plat_chat = _normalizar_plataforma(m_plat.group(2))
+            if cuerpo_chat:
+                return {"accion": "chat_abrir", "contacto": cuerpo_chat, "plataforma": plat_chat}
 
-    if verbo in ("manda", "mandar", "envia", "enviar"):
+    if verbo in ("manda", "mandar", "mandale", "envia", "enviar", "enviale"):
         if not resto or resto in ("eso", "esto", "mensaje", "el mensaje", "ya"):
             return {"accion": "dictado_enviar"}
 
-    # Patrón natural: "escribe <texto> en [el] chat de <contacto> [en wsp/dc/ig]"
-    # o "escribe <texto> a <contacto> [en wsp/dc/ig]"
-    if verbo in ("escribe", "escribir", "escribeme") and resto and not resto.startswith("a "):
-        m_chat_txt = re.match(
-            rf"^(.+?)\s+en\s+(?:el\s+)?chat\s+(?:de|con)\s+(.+?)(?:\s+en\s+({_PLAT_PATRON}))?$",
-            resto,
-        )
-        if m_chat_txt:
-            msg_norm = m_chat_txt.group(1).strip()
-            contacto = m_chat_txt.group(2).strip()
-            plat = _normalizar_plataforma(m_chat_txt.group(3)) if m_chat_txt.group(3) else "whatsapp"
-            if msg_norm and contacto:
-                msg_final = _extraer_prefijo_crudo(frase_cruda, msg_norm, 1) if frase_cruda else msg_norm
-                return {
-                    "accion": "mensajeria_enviar",
-                    "contacto": contacto,
-                    "plataforma": plat,
-                    "mensaje": msg_final,
-                    "enviar": False,
-                }
+    if verbo not in _VERBOS_MENSAJERIA_ENVIO or not resto:
+        return None
 
-        m_txt_a_plat = re.match(rf"^(.+?)\s+a\s+([^\s]+(?:\s+[^\s]+)?)\s+en\s+({_PLAT_PATRON})$", resto)
-        if m_txt_a_plat:
-            msg_norm = m_txt_a_plat.group(1).strip()
-            contacto = m_txt_a_plat.group(2).strip()
-            plat = _normalizar_plataforma(m_txt_a_plat.group(3))
-            if msg_norm and contacto:
-                msg_final = _extraer_prefijo_crudo(frase_cruda, msg_norm, 1) if frase_cruda else msg_norm
-                return {
-                    "accion": "mensajeria_enviar",
-                    "contacto": contacto,
-                    "plataforma": plat,
-                    "mensaje": msg_final,
-                    "enviar": False,
-                }
+    # 1. Extraer y limpiar primero modificadores finales ("por favor", "y mandalo", "en/por <plataforma>")
+    cuerpo = resto.strip()
+    if cuerpo.endswith(" por favor"):
+        cuerpo = cuerpo[:-len(" por favor")].strip()
 
-        m_txt_a = re.match(r"^(.+?)\s+a\s+([^\s]+)$", resto)
-        if m_txt_a:
-            msg_norm = m_txt_a.group(1).strip()
-            contacto = m_txt_a.group(2).strip()
-            no_contactos = {"comer", "dormir", "salir", "ver", "hacer", "jugar", "trabajar", "estudiar", "comprar", "casa", "tiempo"}
-            if msg_norm and contacto and contacto not in no_contactos:
-                msg_final = _extraer_prefijo_crudo(frase_cruda, msg_norm, 1) if frase_cruda else msg_norm
-                return {
-                    "accion": "mensajeria_enviar",
-                    "contacto": contacto,
-                    "plataforma": "whatsapp",
-                    "mensaje": msg_final,
-                    "enviar": False,
-                }
+    forzar_enviar = False
+    m_suf_env = _RE_SUFIJO_ENVIAR.search(cuerpo)
+    if m_suf_env:
+        cuerpo = cuerpo[:m_suf_env.start()].strip()
+        forzar_enviar = True
 
-    es_envio_contacto = False
-    cuerpo_msg = ""
-    if verbo in ("manda", "mandar", "envia", "enviar"):
-        m = re.match(r"^(?:(?:un|el)\s+)?mensaje\s+a\s+(.+)$", resto) or re.match(r"^a\s+(.+)$", resto)
-        if m:
-            es_envio_contacto = True
-            cuerpo_msg = m.group(1).strip()
-    elif verbo in ("mandale", "enviale", "dile"):
-        m = re.match(r"^(?:a\s+)?(.+)$", resto)
-        if m:
-            es_envio_contacto = True
-            cuerpo_msg = m.group(1).strip()
-    elif verbo in ("escribe", "escribir"):
-        m = re.match(r"^a\s+(.+)$", resto)
-        if m:
-            es_envio_contacto = True
-            cuerpo_msg = m.group(1).strip()
+    plat_mencionada: str | None = None
+    m_plat_fin = _RE_EN_PLAT_FINAL.match(cuerpo)
+    if m_plat_fin:
+        cuerpo = m_plat_fin.group(1).strip()
+        plat_mencionada = _normalizar_plataforma(m_plat_fin.group(2))
 
-    if es_envio_contacto and cuerpo_msg:
-        forzar_enviar = False
-        for suf in (" y mandalo", " y envialo", " y mandar", " y enviar"):
-            if cuerpo_msg.endswith(suf):
-                cuerpo_msg = cuerpo_msg[:-len(suf)].strip()
-                forzar_enviar = True
-                break
+    m_suf_env2 = _RE_SUFIJO_ENVIAR.search(cuerpo)
+    if m_suf_env2:
+        cuerpo = cuerpo[:m_suf_env2.start()].strip()
+        forzar_enviar = True
 
-        plataforma = "whatsapp"
-        contacto = ""
-        mensaje = ""
+    if not cuerpo:
+        return None
 
-        m_sep = re.match(r"^(.+?)\s+(?:que diga|diciendo|que dice)\s+(.+)$", cuerpo_msg)
-        if m_sep:
-            lado_contacto = m_sep.group(1).strip()
-            mensaje = m_sep.group(2).strip()
-            m_plat = re.match(rf"^(.+?)\s+en\s+({_PLAT_PATRON})$", lado_contacto)
-            if m_plat:
-                contacto = m_plat.group(1).strip()
-                plataforma = _normalizar_plataforma(m_plat.group(2))
-            else:
-                contacto = lado_contacto
-        else:
-            m_plat_msg = re.match(
-                rf"^(.+?)\s+en\s+({_PLAT_PATRON})\s+(.+)$",
-                cuerpo_msg,
-            )
-            if m_plat_msg:
-                contacto = m_plat_msg.group(1).strip()
-                plataforma = _normalizar_plataforma(m_plat_msg.group(2))
-                mensaje = m_plat_msg.group(3).strip()
-            else:
-                partes = cuerpo_msg.split(None, 1)
-                if len(partes) == 2:
-                    contacto, mensaje = partes[0], partes[1]
+    plataforma = plat_mencionada or "whatsapp"
+    es_dictado_puro = verbo in ("escribe", "escribir", "escribeme", "dicta", "dictar")
+    enviar = (not es_dictado_puro) or forzar_enviar
 
-        if contacto and mensaje:
-            if frase_cruda:
-                raw_base = " ".join(frase_cruda.split()[:-2]) if forzar_enviar and len(frase_cruda.split()) >= 2 else frase_cruda
-                mensaje_final = _extraer_sufijo_crudo(raw_base, mensaje)
-            else:
-                mensaje_final = mensaje
-            enviar = (verbo not in ("escribe", "escribir")) or forzar_enviar
+    def _con_crudo(seg_norm: str, preferir_final: bool = False) -> str:
+        return _extraer_segmento_crudo(frase_cruda, seg_norm, preferir_final=preferir_final) if frase_cruda else seg_norm
+
+    if verbo in ("dicta", "dictar"):
+        return {"accion": "dictado_escribir", "texto": _con_crudo(resto, preferir_final=True)}
+
+    # 2. Forma explícita "<mensaje> en [el] chat de <contacto>"
+    m_chat_txt = _RE_EN_EL_CHAT.match(cuerpo)
+    if m_chat_txt:
+        msg_norm, contacto = m_chat_txt.group(1).strip(), m_chat_txt.group(2).strip()
+        if msg_norm and contacto:
             return {
                 "accion": "mensajeria_enviar",
                 "contacto": contacto,
                 "plataforma": plataforma,
-                "mensaje": mensaje_final,
+                "mensaje": _con_crudo(msg_norm),
                 "enviar": enviar,
             }
 
-    if verbo in ("escribe", "escribir", "escribeme", "dicta", "dictar") and resto:
-        texto_final = _extraer_sufijo_crudo(frase_cruda, resto) if frase_cruda else resto
-        return {"accion": "dictado_escribir", "texto": texto_final}
+    # 3. Forma "<verbo> [un mensaje] a <contacto> ..." (cuando "a" viene tras el verbo/objeto)
+    m_inicio = _RE_MSG_A_INICIO.match(cuerpo)
+    if m_inicio:
+        despues_a = m_inicio.group(1).strip()
+        contacto = ""
+        msg_norm = ""
 
-    return None
+        m_sep = _RE_QUE_DIGA.match(despues_a)
+        if m_sep:
+            lado_c, msg_norm = m_sep.group(1).strip(), m_sep.group(2).strip()
+            m_plat_c = _RE_EN_PLAT_FINAL.match(lado_c)
+            if m_plat_c:
+                contacto = m_plat_c.group(1).strip()
+                plataforma = _normalizar_plataforma(m_plat_c.group(2))
+            else:
+                contacto = lado_c
+        else:
+            m_pm = _RE_PLAT_EN_MEDIO.match(despues_a)
+            if m_pm:
+                contacto = m_pm.group(1).strip()
+                plataforma = _normalizar_plataforma(m_pm.group(2))
+                msg_norm = m_pm.group(3).strip()
+            else:
+                partes = despues_a.split(None, 1)
+                if len(partes) == 2:
+                    contacto, msg_norm = partes[0], partes[1]
+                elif len(partes) == 1 and "mensaje a " in cuerpo:
+                    return {"accion": "chat_abrir", "contacto": partes[0], "plataforma": plataforma}
+
+        if contacto and msg_norm:
+            return {
+                "accion": "mensajeria_enviar",
+                "contacto": contacto,
+                "plataforma": plataforma,
+                "mensaje": _con_crudo(msg_norm, preferir_final=True),
+                "enviar": enviar,
+            }
+
+    # 4. Forma "<verbo> <mensaje> a <contacto>" (cuando " a " está en el medio)
+    if " a " in cuerpo:
+        antes_a, despues_a = cuerpo.rsplit(" a ", 1)
+        antes_a, despues_a = antes_a.strip(), despues_a.strip()
+        if plat_mencionada is None:
+            m_plat_mid = _RE_EN_PLAT_FINAL.match(antes_a)
+            if m_plat_mid:
+                antes_a = m_plat_mid.group(1).strip()
+                plataforma = _normalizar_plataforma(m_plat_mid.group(2))
+        if antes_a and despues_a and despues_a not in _NO_CONTACTOS_A:
+            return {
+                "accion": "mensajeria_enviar",
+                "contacto": despues_a,
+                "plataforma": plataforma,
+                "mensaje": _con_crudo(antes_a),
+                "enviar": enviar,
+            }
+
+    # 5. Sin contacto: dictado universal ("escribe ...") o envío directo al chat actual ("manda hola [en wsp]")
+    if es_dictado_puro and plat_mencionada is None:
+        return {"accion": "dictado_escribir", "texto": _con_crudo(resto, preferir_final=True)}
+
+    return {
+        "accion": "mensajeria_chat_actual",
+        "plataforma": plat_mencionada,
+        "mensaje": _con_crudo(cuerpo),
+        "enviar": enviar,
+    }
 
 
 def _detectar_navegador_en_texto(texto_norm: str) -> str | None:
-    if any(k in texto_norm for k in ("opera", "operas")):
-        return "opera"
-    if any(k in texto_norm for k in ("chrome", "crome", "crom", "google")):
-        return "chrome"
-    if "edge" in texto_norm:
-        return "edge"
+    for nav_id, patron in _NAV_PATRONES:
+        if patron.search(texto_norm):
+            return nav_id
     return None
 
 
 def _parsear_pestana(verbo: str, tokens: list[str], t: str) -> dict | None:
-    """Detecta cierre, apertura o reapertura de pestañas de navegador."""
+    """Detecta cierre (genérico o por nombre), apertura o reapertura de pestañas de navegador."""
     if not any(w in tokens[1:] for w in ("pestana", "pestanas")):
+        if verbo in VERBOS_CERRAR and len(tokens) > 1:
+            m_en_nav = _RE_CERRAR_EN_NAV.match(" ".join(tokens[1:]))
+            if m_en_nav and _RE_SOLO_NAV.match(m_en_nav.group(2).strip()):
+                nav = _detectar_navegador_en_texto(m_en_nav.group(2).strip())
+                objetivo, _, _, _ = _limpiar_objetivo(m_en_nav.group(1).strip())
+                if objetivo and nav:
+                    return {"accion": "pestana_cerrar_nombre", "objetivo": objetivo, "navegador": nav}
         return None
+
     navegador = _detectar_navegador_en_texto(t)
+    resto_str = " ".join(tokens[1:])
 
     if verbo in VERBOS_CERRAR:
-        n = parsear_numero_espanol(" ".join(tokens[1:]))
+        m_de = _RE_PESTANA_DE.search(resto_str)
+        if m_de:
+            cuerpo_obj = m_de.group(1).strip()
+            nav_especifico: str | None = None
+            m_suf = _RE_CERRAR_EN_NAV.match(cuerpo_obj)
+            if m_suf and _RE_SOLO_NAV.match(m_suf.group(2).strip()):
+                nav_especifico = _detectar_navegador_en_texto(m_suf.group(2).strip())
+                cuerpo_obj = m_suf.group(1).strip()
+
+            obj_limpio, _, _, _ = _limpiar_objetivo(cuerpo_obj)
+            if nav_especifico is None and _RE_SOLO_NAV.match(obj_limpio):
+                n = parsear_numero_espanol(resto_str[:m_de.start()])
+                cantidad = max(1, min(10, n if n is not None else 1))
+                return {"accion": "pestana_cerrar", "cantidad": cantidad, "navegador": _detectar_navegador_en_texto(obj_limpio)}
+
+            if obj_limpio:
+                return {"accion": "pestana_cerrar_nombre", "objetivo": obj_limpio, "navegador": nav_especifico}
+
+        n = parsear_numero_espanol(resto_str)
         cantidad = max(1, min(10, n if n is not None else 1))
         return {"accion": "pestana_cerrar", "cantidad": cantidad, "navegador": navegador}
 
@@ -2270,7 +2437,7 @@ def _parsear_pestana(verbo: str, tokens: list[str], t: str) -> dict | None:
         return {"accion": "pestana_reabrir", "navegador": navegador}
 
     if verbo in ("abre", "abreme", "abrir", "habre", "habreme") and (
-        "nueva" in tokens or not re.search(r"\bpestanas?\s+de\s+(?!opera|chrome|crome|google|edge)\w+", t)
+        "nueva" in tokens or not _RE_PESTANA_DE_SITIO.search(t)
     ):
         return {"accion": "pestana_nueva", "navegador": navegador}
 
@@ -2278,16 +2445,35 @@ def _parsear_pestana(verbo: str, tokens: list[str], t: str) -> dict | None:
 
 
 def parsear_comando_jarvis(frase_post_jarvis: str, frase_cruda: str | None = None) -> dict | None:
-    """Interpreta volumen, apertura o cierre tras la palabra clave Jarvis."""
+    """Interpreta volumen, energía, pestañas, mensajería, apertura o cierre tras Jarvis."""
     t = normalizar(frase_post_jarvis)
     if not t:
         return None
     tokens = t.split()
 
+    saltados = 0
     while len(tokens) >= 2 and tokens[0] == "por" and tokens[1] == "favor":
         tokens = tokens[2:]
+        saltados += 2
+
+    if tokens and tokens[0] in RELLENO_PRE_VERBO:
+        for k in (1, 2):
+            if k < len(tokens) and all(tok in RELLENO_PRE_VERBO for tok in tokens[:k]):
+                cand = tokens[k]
+                if cand in VERBOS_COMANDO or (
+                    k + 1 < len(tokens) and cand in ("abre", "cierra") and tokens[k + 1] == "me"
+                ):
+                    tokens = tokens[k:]
+                    saltados += k
+                    break
+
     if not tokens:
         return None
+
+    if saltados > 0 and frase_cruda:
+        raw_split = frase_cruda.strip().split()
+        if len(raw_split) > len(tokens):
+            frase_cruda = " ".join(raw_split[-len(tokens):])
 
     # Manejo de formas separadas ("abre me" / "cierra me")
     if len(tokens) >= 2 and tokens[0] in ("abre", "cierra") and tokens[1] == "me":
@@ -2422,28 +2608,37 @@ def _ejecutar_abrir_uno(objetivo: str, entrada: dict, forzar_nueva: bool) -> str
 
 
 def _ejecutar_cerrar_uno(objetivo: str, entrada: dict | None) -> str:
-    nombre = entrada["nombre"] if entrada else objetivo.title()
+    nombre = entrada["nombre"] if entrada else objetivo
     proc = entrada.get("proceso", "") if entrada else ""
     tipo = entrada.get("tipo", "app") if entrada else "app"
+    obj_norm = normalizar(EQUIVALENCIAS_FONETICAS.get(normalizar(objetivo), objetivo))
+    es_nav_objetivo = obj_norm in (
+        "opera", "opera gx", "navegador opera", "navegador opera gx",
+        "chrome", "google chrome", "navegador google",
+        "brave", "navegador brave", "edge", "microsoft edge",
+    )
 
-    if tipo == "carpeta" or proc.lower() == "explorer.exe" or normalizar(objetivo) in (
+    if tipo == "carpeta" or proc.lower() == "explorer.exe" or obj_norm in (
         "explorador", "explorador de archivos", "archivos", "este equipo", "este dispositivo", "mi pc"
     ):
+        nombre_carpeta = nombre if entrada else objetivo.title()
         if cerrar_ventanas_explorador(objetivo):
-            return f"Cerrando {nombre}"
-        return f"Lo siento, no puedo cerrar {nombre} porque no está abierto"
+            return f"Cerrando {nombre_carpeta}"
+        return f"Lo siento, no puedo cerrar {nombre_carpeta} porque no está abierto"
 
     if not proc:
-        ventana = buscar_ventana_abierta(entrada, objetivo)
+        ventana = buscar_ventana_abierta(entrada, objetivo, excluir_navegadores=not es_nav_objetivo)
         if ventana:
             proc = ventana["proceso"]
         else:
             proc = buscar_proceso_activo_por_objetivo(objetivo)
+            if proc.lower() in NAVEGADORES_VENTANA and not es_nav_objetivo:
+                proc = ""
 
-    if not entrada and not proc:
-        return f"No encontré {objetivo}"
+    if not proc:
+        return cerrar_pestana_por_nombre(objetivo)
 
-    estado = cerrar_proceso_detallado(proc) if proc else "no_abierto"
+    estado = cerrar_proceso_detallado(proc)
     if estado == "protegido":
         return f"No puedo cerrar {nombre} por seguridad del sistema"
     if estado == "sin_permisos":
@@ -2504,7 +2699,7 @@ def abrir_barra_lateral_opera(plataforma: str, cfg: dict) -> tuple[bool, str]:
     """Abre WhatsApp, Discord o Instagram desde la barra lateral izquierda de Opera GX."""
     plat = _normalizar_plataforma(plataforma)
     etiquetas = {"whatsapp": "WhatsApp", "discord": "Discord", "instagram": "Instagram"}
-    etiqueta = etiquetas.get(plat, _nombre_plataforma(plat))
+    etiqueta = etiquetas.get(plat, plat.title())
     urls_respaldo = {
         "whatsapp": "https://web.whatsapp.com",
         "discord": "https://discord.com/app",
@@ -2573,7 +2768,7 @@ def _abrir_chat_contacto(contacto: str, plataforma: str, cfg: dict, mensaje_dire
     contactos_wa = cfg.get("contactos_whatsapp", {})
     tel = contactos_wa.get(normalizar(contacto), "")
     if tel:
-        tel_limpio = re.sub(r"[^\d+]", "", tel).lstrip("+")
+        tel_limpio = _RE_NO_DIGITS.sub("", tel).lstrip("+")
         url = f"https://web.whatsapp.com/send?phone={urllib.parse.quote_plus(tel_limpio)}"
         if mensaje_directo:
             url += f"&text={urllib.parse.quote_plus(mensaje_directo)}"
@@ -2593,7 +2788,12 @@ def _abrir_chat_contacto(contacto: str, plataforma: str, cfg: dict, mensaje_dire
 
 def _enfocar_navegador_para_pestana(navegador: str | None) -> None:
     """Enfoca el navegador indicado, o mantiene el activo / busca uno abierto si no se indicó."""
-    proc_mapa = {"opera": "opera.exe", "chrome": "chrome.exe", "edge": "msedge.exe"}
+    proc_mapa = {
+        "opera": "opera.exe",
+        "chrome": "chrome.exe",
+        "edge": "msedge.exe",
+        "brave": "brave.exe",
+    }
     ventanas = listar_ventanas_visibles()
     objetivo_proc = proc_mapa.get(navegador or "", "")
 
@@ -2601,7 +2801,7 @@ def _enfocar_navegador_para_pestana(navegador: str | None) -> None:
         for v in ventanas:
             if v["proceso"].lower() == objetivo_proc and v["clase"] not in ("Progman", "Shell_TrayWnd"):
                 enfocar_ventana(v["hwnd"])
-                time.sleep(0.08)
+                time.sleep(0.15)
                 return
         return
 
@@ -2620,12 +2820,15 @@ def _enfocar_navegador_para_pestana(navegador: str | None) -> None:
     for v in ventanas:
         if v["proceso"].lower() in NAVEGADORES_VENTANA and v["clase"] not in ("Progman", "Shell_TrayWnd"):
             enfocar_ventana(v["hwnd"])
-            time.sleep(0.08)
+            time.sleep(0.15)
             return
 
 
 def ejecutar_accion(parsed: dict, cfg: dict) -> str:
     accion = parsed["accion"]
+
+    if accion == "pestana_cerrar_nombre":
+        return cerrar_pestana_por_nombre(parsed["objetivo"], parsed.get("navegador"))
 
     if accion == "pestana_cerrar":
         _enfocar_navegador_para_pestana(parsed.get("navegador"))
@@ -2662,6 +2865,21 @@ def ejecutar_accion(parsed: dict, cfg: dict) -> str:
     if accion == "chat_abrir":
         resp, _ = _abrir_chat_contacto(parsed["contacto"], parsed["plataforma"], cfg)
         return resp
+
+    if accion == "mensajeria_chat_actual":
+        plataforma = parsed.get("plataforma")
+        mensaje = parsed["mensaje"]
+        enviar = parsed.get("enviar", True)
+        if plataforma:
+            _abrir_plataforma_mensajeria(plataforma, cfg)
+            time.sleep(0.35)
+        copiar_al_portapapeles(mensaje)
+        enviar_pegar()
+        if enviar:
+            time.sleep(0.15)
+            enviar_enter()
+            return f"Mensaje enviado: {mensaje}"
+        return f"Mensaje escrito: {mensaje}"
 
     if accion == "mensajeria_enviar":
         contacto = parsed["contacto"]
