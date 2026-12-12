@@ -60,10 +60,11 @@ VERBOS_CERRAR = {
     "quita", "termina", "mata",
 }
 VERBOS_VOLUMEN = {
-    "pon", "ponme", "ponle", "sube", "subele", "baja", "bajale", "aumenta",
-    "incrementa", "reduce", "disminuye", "volumen", "sonido", "audio",
-    "silencia", "silencio", "mute", "mutea", "activa", "desactiva",
-    "desmutea", "ajusta", "cambia", "deja", "fija", "coloca",
+    "pon", "ponme", "ponle", "pone", "ponlo", "sube", "subele", "subo",
+    "baja", "bajale", "aumenta", "incrementa", "reduce", "disminuye",
+    "volumen", "sonido", "audio", "silencia", "silencio", "mute", "mutea",
+    "activa", "desactiva", "desmutea", "ajusta", "deja", "dejalo",
+    "cambia", "fija", "coloca",
 }
 VERBOS_MENSAJERIA = {
     "escribe", "escribir", "escribeme", "escribele", "dicta", "dictar",
@@ -128,6 +129,8 @@ EQUIVALENCIAS_FONETICAS = {
     "croma": "google chrome",
     "cromo": "google chrome",
     "gold crown": "google chrome",
+    "gol crown": "google chrome",
+    "crown": "google chrome",
     "gould": "google chrome",
     "would": "google chrome",
     "gula": "google chrome",
@@ -142,6 +145,8 @@ EQUIVALENCIAS_FONETICAS = {
     "opera equis": "opera gx",
     "operas equis": "opera gx",
     "opera x": "opera gx",
+    "operas ellis": "opera gx",
+    "opera ellis": "opera gx",
     "steam": "steam",
     "estim": "steam",
     "estin": "steam",
@@ -372,6 +377,7 @@ _RE_REP_CHAR = re.compile(r"(.)\1+")
 _RE_DIGITS_ES = re.compile(r"\b(\d{1,3})\b")
 _RE_SEP_TITULO = re.compile(r"\s[-|]\s")
 _RE_NO_DIGITS = re.compile(r"[^\d+]")
+_RE_YT_CANAL_HTML = re.compile(r"(/@[A-Za-z0-9_.-]+|/channel/UC[A-Za-z0-9_-]+)")
 
 
 def configurar_salida_utf8():
@@ -381,6 +387,16 @@ def configurar_salida_utf8():
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
+
+
+def habilitar_dpi_aware() -> None:
+    """Activa consciencia de DPI en Windows para alinear GetWindowRect, UIA y SetCursorPos."""
+    try:
+        user32 = ctypes.windll.user32
+        if hasattr(user32, "SetProcessDPIAware"):
+            user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 def normalizar(texto: str) -> str:
@@ -933,7 +949,7 @@ def cargar_config():
         {normalizar(str(k)): str(v).strip() for k, v in contactos_raw.items() if str(v).strip()}
         if isinstance(contactos_raw, dict) else {}
     )
-    barra_default = {"whatsapp": [18, 432], "discord": [18, 464], "instagram": [18, 496]}
+    barra_default = {"whatsapp": [18, 0.432], "discord": [18, 0.464], "instagram": [18, 0.495]}
     barra_raw = data.get("barra_lateral_opera", {})
     barra_lateral_opera = dict(barra_default)
     if isinstance(barra_raw, dict):
@@ -941,7 +957,7 @@ def cargar_config():
             kn = _normalizar_plataforma(str(k))
             if isinstance(coords, (list, tuple)) and len(coords) == 2:
                 try:
-                    barra_lateral_opera[kn] = [int(coords[0]), int(coords[1])]
+                    barra_lateral_opera[kn] = [float(coords[0]), float(coords[1])]
                 except (TypeError, ValueError):
                     pass
     habilitar_saludos = bool(data.get("habilitar_saludos", False))
@@ -1056,15 +1072,19 @@ def listar_ventanas_visibles() -> list[dict]:
 
 
 def enfocar_ventana(hwnd: int) -> bool:
-    """Restaura si está minimizada y trae al frente la ventana indicada."""
+    """Restaura si está minimizada y trae al frente la ventana indicada sin pulsar Alt."""
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    if user32.IsIconic(hwnd):
+    fg_hwnd = user32.GetForegroundWindow()
+    minimizada = bool(user32.IsIconic(hwnd))
+    if hwnd == fg_hwnd and not minimizada:
+        return True
+
+    if minimizada:
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     else:
         user32.ShowWindow(hwnd, 5)  # SW_SHOW
 
-    fg_hwnd = user32.GetForegroundWindow()
     fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
     target_tid = user32.GetWindowThreadProcessId(hwnd, None)
     cur_tid = kernel32.GetCurrentThreadId()
@@ -1076,10 +1096,14 @@ def enfocar_ventana(hwnd: int) -> bool:
             attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
         if target_tid and target_tid != cur_tid and target_tid != fg_tid:
             attached_tgt = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
-        user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU
-        user32.keybd_event(0x12, 0, 2, 0)
         user32.BringWindowToTop(hwnd)
-        return bool(user32.SetForegroundWindow(hwnd))
+        ok = bool(user32.SetForegroundWindow(hwnd))
+        if not ok:
+            user32.keybd_event(0x10, 0, 0, 0)  # VK_SHIFT
+            user32.keybd_event(0x10, 0, 2, 0)
+            user32.BringWindowToTop(hwnd)
+            ok = bool(user32.SetForegroundWindow(hwnd))
+        return ok
     finally:
         if attached_tgt:
             user32.AttachThreadInput(cur_tid, target_tid, False)
@@ -1270,6 +1294,36 @@ def abrir_url_en_navegador(url: str, destino: str) -> None:
         webbrowser.open(url)
     except Exception:
         abrir_objetivo(url)
+
+
+def resolver_url_canal_youtube(nombre: str) -> str:
+    """Resuelve la URL directa de un canal de YouTube mediante búsqueda local de canales."""
+    nombre_limpio = " ".join(str(nombre).split()).strip()
+    if not nombre_limpio:
+        return "https://www.youtube.com"
+    search_url = (
+        "https://www.youtube.com/results?search_query="
+        f"{urllib.parse.quote_plus(nombre_limpio)}&sp=EgIQAg%3D%3D"
+    )
+    try:
+        req = urllib.request.Request(
+            search_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept-Language": "es-ES,es;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        m = _RE_YT_CANAL_HTML.search(html)
+        if m:
+            return f"https://www.youtube.com{m.group(1).rstrip('.')}"
+    except Exception:
+        pass
+    slug = _RE_NO_WORD.sub("", normalizar(nombre_limpio))
+    if slug:
+        return f"https://www.youtube.com/@{slug}"
+    return search_url
 
 
 class MotorVozNeural:
@@ -2040,7 +2094,19 @@ def extraer_desde_activacion(resultado: dict, activaciones: list[str], min_conf_
 
                 tok_cmd = palabras_texto[idx_cmd]
                 resto = " ".join(palabras_texto[idx_cmd:]).strip()
-                if tok_cmd in VERBOS_COMANDO or (
+                es_con_vol = (
+                    tok_cmd == "con"
+                    and idx_cmd + 1 < len(palabras_texto)
+                    and (
+                        palabras_texto[idx_cmd + 1] in ("volumen", "sonido", "audio")
+                        or (
+                            palabras_texto[idx_cmd + 1] == "el"
+                            and idx_cmd + 2 < len(palabras_texto)
+                            and palabras_texto[idx_cmd + 2] in ("volumen", "sonido", "audio")
+                        )
+                    )
+                )
+                if tok_cmd in VERBOS_COMANDO or es_con_vol or (
                     idx_cmd + 1 < len(palabras_texto)
                     and tok_cmd in ("abre", "cierra")
                     and palabras_texto[idx_cmd + 1] == "me"
@@ -2062,6 +2128,45 @@ def extraer_desde_activacion(resultado: dict, activaciones: list[str], min_conf_
     return None, 0
 
 
+_RE_ULTIMO_YT = re.compile(r"^(?:(?:el|lo)\s+)?ultimo(?:\s+(?:episodio|video|capitulo))?\s+de\s+(.+)$")
+_RE_CANAL_YT_BUSCAR = re.compile(
+    r"^(?:(?:(?:en|por)\s+)?you\s*tube|opera(?:\s+(?:gx|equis|x|ellis))?)\s+y\s+(?:entra|entrar|anda|andate|ve|vete|abre|abreme)\s+(?:(?:al|a\s+el|en\s+el|el)\s+)?canal\s+(?:de\s+)?(.+)$"
+    r"|^(?:(?:en|por)\s+you\s*tube\s+)?(?:(?:al|a\s+el|en\s+el|el)\s+)?canal\s+(?:de\s+)?(.+)$"
+)
+_RE_CANAL_YT_ABRIR = re.compile(r"^(?:(?:al|a\s+el|en\s+el|el|a|en)\s+)?canal\s+(?:de\s+)?(.+)$")
+
+
+def _limpiar_sufijo_canal_yt(nombre: str) -> str:
+    limpio = " ".join(nombre.split()).strip()
+    changed = True
+    while changed and limpio:
+        changed = False
+        for suf in (" por favor", " en youtube", " en you tube", " por youtube", " por you tube"):
+            if limpio.endswith(suf):
+                limpio = limpio[:-len(suf)].strip()
+                changed = True
+    return limpio
+
+
+def _parsear_canal_youtube(verbo: str, resto: str) -> dict | None:
+    r = " ".join(normalizar(resto).split())
+    if not r:
+        return None
+    if verbo in VERBOS_BUSCAR:
+        m = _RE_CANAL_YT_BUSCAR.match(r)
+        if m:
+            canal = _limpiar_sufijo_canal_yt(m.group(1) or m.group(2) or "")
+            if canal:
+                return {"accion": "youtube_canal", "canal": canal}
+    elif verbo in VERBOS_ABRIR:
+        m = _RE_CANAL_YT_ABRIR.match(r)
+        if m:
+            canal = _limpiar_sufijo_canal_yt(m.group(1))
+            if canal:
+                return {"accion": "youtube_canal", "canal": canal}
+    return None
+
+
 def _parsear_busqueda_web(resto: str) -> dict | None:
     t = normalizar(resto)
     t = " ".join(t.replace("por favor", " ").split())
@@ -2072,18 +2177,21 @@ def _parsear_busqueda_web(resto: str) -> dict | None:
         return None
 
     patrones_destino = [
-        ("youtube", "YouTube", ("en youtube", "en you tube")),
+        ("youtube", "YouTube", (
+            "en el youtube", "en el you tube", "por el youtube", "por el you tube",
+            "en youtube", "en you tube", "por youtube", "por you tube",
+        )),
         ("brave", "Brave", ("en navegador brave", "en brave", "en breiv")),
         ("edge", "Microsoft Edge", ("en microsoft edge", "en edge")),
         ("chrome", "Google Chrome", (
-            "en google chrome", "en gold crown", "en gogle crome",
+            "en google chrome", "en gold crown", "en gol crown", "en gogle crome",
             "en gugel crom", "en chrome", "en crome", "en cromo",
-            "en google", "en gould", "en would", "en gula",
+            "en google", "en crown", "en gould", "en would", "en gula",
             "en crom", "en croma",
         )),
         ("opera", "Opera GX", (
             "en opera gx", "en operas equis", "en opera equis",
-            "en opera x", "en opera",
+            "en operas ellis", "en opera ellis", "en opera x", "en opera",
         )),
     ]
 
@@ -2107,6 +2215,13 @@ def _parsear_busqueda_web(resto: str) -> dict | None:
 
     if not consulta:
         return None
+
+    if destino in ("opera", "youtube"):
+        m_ult = _RE_ULTIMO_YT.match(consulta)
+        if m_ult:
+            tema = m_ult.group(1).strip()
+            if tema:
+                return {"accion": "youtube_ultimo", "tema": tema}
 
     return {
         "accion": "buscar_web",
@@ -2132,18 +2247,25 @@ _NAV_PATRONES = (
     ("opera", re.compile(r"\b(?:opera|operas)\b")),
     ("brave", re.compile(r"\b(?:brave|breiv)\b")),
     ("edge", re.compile(r"\bedge\b")),
-    ("chrome", re.compile(r"\b(?:google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gould|would|gula)\b")),
+    ("chrome", re.compile(r"\b(?:google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gol\s+crown|crown|gould|would|gula)\b")),
 )
 _RE_SOLO_NAV = re.compile(
-    r"^(?:(?:el|la)\s+)?(?:navegador\s+)?(?:opera(?:\s+(?:gx|equis|x))?|operas(?:\s+(?:gx|equis|x))?"
-    r"|google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gould|would|gula"
+    r"^(?:(?:el|la)\s+)?(?:navegador\s+)?(?:opera(?:\s+(?:gx|equis|x|ellis))?|operas(?:\s+(?:gx|equis|x|ellis))?"
+    r"|google\s+chrome|chrome|crome|crom|cromo|google|gogle|gugle|gugel|gugol|gold\s+crown|gol\s+crown|crown|gould|would|gula"
     r"|brave|breiv|microsoft\s+edge|edge)$"
 )
 _RE_CERRAR_EN_NAV = re.compile(r"^(.+?)\s+(?:dentro\s+de|en)\s+(.+)$")
-_RE_PESTANA_DE = re.compile(r"\bpestanas?\s+de\s+(.+)$")
+_RE_CERRAR_OBJ_NAV = re.compile(r"^(.+?)\s+(?:dentro\s+de|en|de)\s+(.+)$")
+_RE_PREP_NAV_SOLO = re.compile(r"^(?:dentro\s+de|en)\s+(.+)$")
+_RE_PESTANA_OBJ = re.compile(r"\bpestanas?(?:\s+de)?\s+(.+)$")
 _RE_PESTANA_DE_SITIO = re.compile(
-    r"\bpestanas?\s+de\s+(?!opera|chrome|crome|cromo|google|gould|would|gula|gold|brave|breiv|edge)\w+"
+    r"\bpestanas?\s+de\s+(?!opera|chrome|crome|cromo|google|gould|would|gula|gold|gol|crown|brave|breiv|edge)\w+"
 )
+_PALABRAS_PESTANA_GENERICA = {
+    "esta", "este", "esa", "ese", "actual", "ultima", "ultimas", "ultimo", "ultimos",
+    "que", "abriste", "abierta", "abiertas", "anterior", "siguiente", "reciente", "numero",
+    "el", "la", "los", "las", "de", "del", "en", "a", "por", "favor", "y", "cien", "ciento",
+}
 
 _VERBOS_MENSAJERIA_ENVIO = {
     "escribe", "escribir", "escribeme", "escribele",
@@ -2395,6 +2517,15 @@ def _detectar_navegador_en_texto(texto_norm: str) -> str | None:
     return None
 
 
+def _es_objetivo_pestana_generico(obj_limpio: str) -> bool:
+    if not obj_limpio or _RE_SOLO_NAV.match(obj_limpio):
+        return True
+    return all(
+        tok in _PALABRAS_PESTANA_GENERICA or tok in UNIDADES_ES or tok in DECENAS_ES or tok.isdigit()
+        for tok in obj_limpio.split()
+    )
+
+
 def _parsear_pestana(verbo: str, tokens: list[str], t: str) -> dict | None:
     """Detecta cierre (genérico o por nombre), apertura o reapertura de pestañas de navegador."""
     if not any(w in tokens[1:] for w in ("pestana", "pestanas")):
@@ -2411,22 +2542,21 @@ def _parsear_pestana(verbo: str, tokens: list[str], t: str) -> dict | None:
     resto_str = " ".join(tokens[1:])
 
     if verbo in VERBOS_CERRAR:
-        m_de = _RE_PESTANA_DE.search(resto_str)
-        if m_de:
-            cuerpo_obj = m_de.group(1).strip()
+        m_obj = _RE_PESTANA_OBJ.search(resto_str)
+        if m_obj:
+            cuerpo_obj = m_obj.group(1).strip()
             nav_especifico: str | None = None
-            m_suf = _RE_CERRAR_EN_NAV.match(cuerpo_obj)
-            if m_suf and _RE_SOLO_NAV.match(m_suf.group(2).strip()):
-                nav_especifico = _detectar_navegador_en_texto(m_suf.group(2).strip())
-                cuerpo_obj = m_suf.group(1).strip()
+            m_solo_prep_nav = _RE_PREP_NAV_SOLO.match(cuerpo_obj)
+            if m_solo_prep_nav and _RE_SOLO_NAV.match(m_solo_prep_nav.group(1).strip()):
+                cuerpo_obj = ""
+            else:
+                m_suf = _RE_CERRAR_OBJ_NAV.match(cuerpo_obj)
+                if m_suf and _RE_SOLO_NAV.match(m_suf.group(2).strip()):
+                    nav_especifico = _detectar_navegador_en_texto(m_suf.group(2).strip())
+                    cuerpo_obj = m_suf.group(1).strip()
 
             obj_limpio, _, _, _ = _limpiar_objetivo(cuerpo_obj)
-            if nav_especifico is None and _RE_SOLO_NAV.match(obj_limpio):
-                n = parsear_numero_espanol(resto_str[:m_de.start()])
-                cantidad = max(1, min(10, n if n is not None else 1))
-                return {"accion": "pestana_cerrar", "cantidad": cantidad, "navegador": _detectar_navegador_en_texto(obj_limpio)}
-
-            if obj_limpio:
+            if not _es_objetivo_pestana_generico(obj_limpio):
                 return {"accion": "pestana_cerrar_nombre", "objetivo": obj_limpio, "navegador": nav_especifico}
 
         n = parsear_numero_espanol(resto_str)
@@ -2482,6 +2612,9 @@ def parsear_comando_jarvis(frase_post_jarvis: str, frase_cruda: str | None = Non
     verbo = tokens[0]
     resto = " ".join(tokens[1:]).strip()
 
+    if verbo == "con" and resto.startswith(("el volumen", "volumen", "el sonido", "sonido", "el audio", "audio")):
+        verbo = "pon"
+
     # 1. Comandos de silencio y volumen
     if verbo in ("silencia", "silencio", "mute", "mutea"):
         return {"accion": "volumen_mute", "estado": True}
@@ -2503,7 +2636,7 @@ def parsear_comando_jarvis(frase_post_jarvis: str, frase_cruda: str | None = Non
             or "porciento" in t
             or any(k in t for k in ("maximo", "minimo", "mitad", "medio", "tope"))
         )
-        if verbo in ("sube", "subele", "aumenta", "incrementa"):
+        if verbo in ("sube", "subele", "subo", "aumenta", "incrementa"):
             if es_fijar and nivel is not None:
                 return {"accion": "volumen_fijar", "nivel": nivel}
             return {"accion": "volumen_delta", "delta": nivel if nivel is not None else 10}
@@ -2511,11 +2644,16 @@ def parsear_comando_jarvis(frase_post_jarvis: str, frase_cruda: str | None = Non
             if es_fijar and nivel is not None:
                 return {"accion": "volumen_fijar", "nivel": nivel}
             return {"accion": "volumen_delta", "delta": -(nivel if nivel is not None else 10)}
-        if verbo in ("pon", "ponme", "ponle", "ajusta", "deja", "cambia", "fija", "coloca", "volumen", "sonido", "audio"):
+        if verbo in ("pon", "ponme", "ponle", "pone", "ponlo", "ajusta", "deja", "dejalo", "cambia", "fija", "coloca", "volumen", "sonido", "audio"):
             if nivel is not None:
                 return {"accion": "volumen_fijar", "nivel": nivel}
-            if verbo in ("pon", "ponme", "ponle") and any(w in tokens for w in ("sonido", "audio")):
+            if verbo in ("pon", "ponme", "ponle", "pone") and any(w in tokens for w in ("sonido", "audio")):
                 return {"accion": "volumen_mute", "estado": False}
+
+    if verbo in ("dejalo", "ponlo") and ("por ciento" in t or "porciento" in t):
+        nivel_corto = parsear_numero_espanol(resto)
+        if nivel_corto is not None:
+            return {"accion": "volumen_fijar", "nivel": nivel_corto}
 
     # 2. Comandos de energía del equipo y pantalla
     if verbo in VERBOS_ENERGIA:
@@ -2541,7 +2679,12 @@ def parsear_comando_jarvis(frase_post_jarvis: str, frase_cruda: str | None = Non
             if verbo in ("suspende", "suspender", "suspendeme"):
                 return {"accion": "energia_suspender"}
 
-    # 3. Búsqueda web directa
+    # 3. Búsqueda web y YouTube (canal directo, último episodio/video y búsqueda general)
+    if (verbo in VERBOS_BUSCAR or verbo in VERBOS_ABRIR) and resto:
+        canal_yt = _parsear_canal_youtube(verbo, resto)
+        if canal_yt:
+            return canal_yt
+
     if verbo in VERBOS_BUSCAR and resto:
         busq = _parsear_busqueda_web(resto)
         if busq:
@@ -2649,25 +2792,29 @@ def _ejecutar_cerrar_uno(objetivo: str, entrada: dict | None) -> str:
 
 
 def _clic_uia_barra_opera(hwnd: int, nombre_panel: str) -> bool:
-    """Busca botón/checkbox de WhatsApp/Discord/Instagram en Opera GX vía UI Automation."""
+    """Busca botón/checkbox/item de barra lateral (Left <= winLeft + 65) en Opera GX vía UIA."""
     safe = nombre_panel.replace("'", "''")
     script = (
         "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;"
         f"$win=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)});"
         "if($null -eq $win){exit 1};"
+        "$winRect=$win.Current.BoundingRectangle;"
+        "$maxLeft=$winRect.Left + 65;"
         "$cBtn=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button);"
         "$cChk=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::CheckBox);"
-        "$cond=New-Object System.Windows.Automation.OrCondition($cBtn,$cChk);"
+        "$cMenu=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem);"
+        "$cList=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem);"
+        "$cond=New-Object System.Windows.Automation.OrCondition([System.Windows.Automation.Condition[]]@($cBtn,$cChk,$cMenu,$cList));"
         "$els=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond);"
         "foreach($el in $els){"
+        "$r=$el.Current.BoundingRectangle;"
+        "if($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0 -or $r.Left -gt $maxLeft){continue};"
         "$n=[string]$el.Current.Name;"
         f"if($n -imatch '{safe}'){{"
         "try{$el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Write-Output 'INVOKED'; exit 0}catch{};"
-        "$r=$el.Current.BoundingRectangle;"
-        "if($r.Width -gt 0 -and $r.Height -gt 0){"
         "$cx=[int]($r.Left+$r.Width/2); $cy=[int]($r.Top+$r.Height/2);"
         "Write-Output \"CLICK $cx $cy\"; exit 0"
-        "}}}"
+        "}}"
     )
     try:
         proc = subprocess.run(
@@ -2697,6 +2844,7 @@ def _obtener_rect_ventana(hwnd: int) -> tuple[int, int, int, int] | None:
 
 def abrir_barra_lateral_opera(plataforma: str, cfg: dict) -> tuple[bool, str]:
     """Abre WhatsApp, Discord o Instagram desde la barra lateral izquierda de Opera GX."""
+    habilitar_dpi_aware()
     plat = _normalizar_plataforma(plataforma)
     etiquetas = {"whatsapp": "WhatsApp", "discord": "Discord", "instagram": "Instagram"}
     etiqueta = etiquetas.get(plat, plat.title())
@@ -2726,11 +2874,17 @@ def abrir_barra_lateral_opera(plataforma: str, cfg: dict) -> tuple[bool, str]:
             return True, f"Abriendo {etiqueta} en Opera GX"
 
         coords_cfg = cfg.get("barra_lateral_opera", {})
-        defaults = {"whatsapp": [18, 432], "discord": [18, 464], "instagram": [18, 496]}
-        dx, dy = coords_cfg.get(plat, defaults.get(plat, [18, 432]))
+        defaults = {"whatsapp": [18, 0.432], "discord": [18, 0.464], "instagram": [18, 0.495]}
+        dx, dy = coords_cfg.get(plat, defaults.get(plat, [18, 0.432]))
         rect = _obtener_rect_ventana(hwnd)
         if rect is not None:
-            hacer_clic_izquierdo(rect[0] + int(dx), rect[1] + int(dy))
+            left, top, right, bottom = rect
+            width = max(1, right - left)
+            height = max(1, bottom - top)
+            dx_f, dy_f = float(dx), float(dy)
+            off_x = int(round(width * dx_f)) if 0.0 < dx_f < 1.0 else int(round(dx_f))
+            off_y = int(round(height * dy_f)) if 0.0 < dy_f < 1.0 else int(round(dy_f))
+            hacer_clic_izquierdo(left + off_x, top + off_y)
             return True, f"Abriendo {etiqueta} en Opera GX"
 
     if plat in urls_respaldo:
@@ -2920,6 +3074,19 @@ def ejecutar_accion(parsed: dict, cfg: dict) -> str:
         _programar_tarea(2.0, _suspender_equipo)
         return "Suspendiendo el equipo"
 
+    if accion == "youtube_canal":
+        canal = parsed["canal"]
+        url = resolver_url_canal_youtube(canal)
+        abrir_url_en_navegador(url, "opera")
+        return f"Entrando al canal de {canal} en YouTube"
+
+    if accion == "youtube_ultimo":
+        tema = parsed["tema"]
+        q = urllib.parse.quote_plus(tema)
+        url = f"https://www.youtube.com/results?search_query={q}&sp=CAI%3D"
+        abrir_url_en_navegador(url, "opera")
+        return f"Buscando lo más reciente de {tema} en YouTube"
+
     if accion == "buscar_web":
         consulta = parsed["consulta"]
         destino = parsed["destino"]
@@ -3072,6 +3239,7 @@ def crear_reconocedor(model: Model) -> KaldiRecognizer:
 
 def main():
     configurar_salida_utf8()
+    habilitar_dpi_aware()
 
     parser = argparse.ArgumentParser(description="Motor local de atajos por voz")
     parser.add_argument("--daemon", action="store_true", help="Modo servicio con eventos JSON")

@@ -11,9 +11,9 @@
   "confianza_activacion": 0.25,
   "cooldown_segundos": 3,
   "barra_lateral_opera": {
-    "whatsapp": [18, 432],
-    "discord": [18, 464],
-    "instagram": [18, 496]
+    "whatsapp": [18, 0.432],
+    "discord": [18, 0.464],
+    "instagram": [18, 0.495]
   },
   "contactos_whatsapp": {},
   "atajos": {
